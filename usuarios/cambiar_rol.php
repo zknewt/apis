@@ -8,31 +8,26 @@
 
 require_once '../db_config.php';
 
-// Validar método
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     respuestaError('Método no permitido', 405);
 }
 
-// Validar parámetros
 validarParametros(['id_usuario_objetivo', 'nuevo_rol', 'id_usuario_admin']);
 
 $id_usuario_objetivo = intval($_POST['id_usuario_objetivo']);
 $nuevo_rol = strtolower(sanitizar($_POST['nuevo_rol']));
 $id_usuario_admin = intval($_POST['id_usuario_admin']);
 
-// Validar rol
 $roles_validos = ['administrador', 'operador'];
 if (!in_array($nuevo_rol, $roles_validos)) {
     respuestaError('Rol inválido. Debe ser: administrador u operador');
 }
 
-// Conectar a BD
 $conn = conectarDB();
 if (!$conn) {
     respuestaError('Error de conexión a la base de datos', 500);
 }
 
-// Verificar que el usuario objetivo existe
 $sql_objetivo = "SELECT id_departamento, nombre, apellido, rol FROM usuarios WHERE id_usuario = ?";
 $stmt_objetivo = $conn->prepare($sql_objetivo);
 $stmt_objetivo->bind_param("i", $id_usuario_objetivo);
@@ -50,7 +45,6 @@ $id_departamento = $usuario_objetivo['id_departamento'];
 $rol_anterior = $usuario_objetivo['rol'];
 $stmt_objetivo->close();
 
-// Verificar que el usuario admin es del mismo departamento y es administrador
 $sql_admin = "SELECT rol FROM usuarios WHERE id_usuario = ? AND id_departamento = ?";
 $stmt_admin = $conn->prepare($sql_admin);
 $stmt_admin->bind_param("ii", $id_usuario_admin, $id_departamento);
@@ -71,9 +65,7 @@ if ($admin['rol'] !== 'administrador') {
 }
 $stmt_admin->close();
 
-// Si se quiere hacer administrador a alguien
 if ($nuevo_rol === 'administrador') {
-    // Verificar que no haya otro administrador en el departamento
     $sql_check = "SELECT id_usuario FROM usuarios 
                   WHERE id_departamento = ? 
                   AND rol = 'administrador' 
@@ -86,14 +78,12 @@ if ($nuevo_rol === 'administrador') {
     if ($result_check->num_rows > 0) {
         $stmt_check->close();
         $conn->close();
-        respuestaError('Ya existe un administrador en este departamento. Primero cambia el rol del administrador actual a operador', 400);
+        respuestaError('Ya existe un administrador en este departamento', 400);
     }
     $stmt_check->close();
 }
 
-// No permitir que el administrador se quite su propio rol si es el único admin
 if ($id_usuario_admin === $id_usuario_objetivo && $nuevo_rol === 'operador') {
-    // Verificar si hay otros admins
     $sql_count = "SELECT COUNT(*) as total FROM usuarios 
                   WHERE id_departamento = ? 
                   AND rol = 'administrador'";
@@ -106,11 +96,10 @@ if ($id_usuario_admin === $id_usuario_objetivo && $nuevo_rol === 'operador') {
     
     if ($count['total'] <= 1) {
         $conn->close();
-        respuestaError('No puedes quitarte el rol de administrador si eres el único administrador del departamento', 400);
+        respuestaError('No puedes quitarte el rol de administrador', 400);
     }
 }
 
-// Actualizar rol
 $sql_update = "UPDATE usuarios SET rol = ? WHERE id_usuario = ?";
 $stmt_update = $conn->prepare($sql_update);
 $stmt_update->bind_param("si", $nuevo_rol, $id_usuario_objetivo);

@@ -12,20 +12,27 @@ require_once '../db_config.php';
 $codigo_sensor = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['codigo_sensor'])) {
-    $codigo_sensor = sanitizar($_GET['codigo_sensor']);
+    $codigo_sensor = $_GET['codigo_sensor'];
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['codigo_sensor'])) {
-    $codigo_sensor = sanitizar($_POST['codigo_sensor']);
+    $codigo_sensor = $_POST['codigo_sensor'];
 } else {
     respuestaError('Parámetro codigo_sensor es requerido');
 }
 
-// Conectar a BD
+// IMPORTANTE: Decodificar URL si viene con %20 en lugar de espacios
+$codigo_sensor = urldecode($codigo_sensor);
+$codigo_sensor = strtoupper(trim($codigo_sensor));
+$codigo_sensor = str_replace('-', ' ', $codigo_sensor);
+
+// Log para debugging
+error_log("RFID Validación - Código recibido: " . $codigo_sensor);
+
 $conn = conectarDB();
 if (!$conn) {
     respuestaError('Error de conexión a la base de datos', 500);
 }
 
-// Buscar el sensor y validar su estado
+// Buscar el sensor con el código EXACTO
 $sql = "SELECT 
             s.id_sensor,
             s.codigo_sensor,
@@ -37,18 +44,18 @@ $sql = "SELECT
             s.id_usuario_registro
         FROM sensores s
         INNER JOIN departamentos d ON s.id_departamento = d.id_departamento
-        WHERE s.codigo_sensor = ?";
+        WHERE UPPER(s.codigo_sensor) = ?";
 
 $stmt = $conn->prepare($sql);
 $stmt->bind_param("s", $codigo_sensor);
 $stmt->execute();
 $result = $stmt->get_result();
 
-// Si el sensor no existe
 if ($result->num_rows === 0) {
     $stmt->close();
     
-    // Registrar evento de sensor desconocido
+    error_log("RFID - Sensor NO encontrado: " . $codigo_sensor);
+    
     registrarEvento($conn, null, null, 'SENSOR_DESCONOCIDO', 'DENEGADO', 'RFID', "Código sensor desconocido: $codigo_sensor");
     
     $conn->close();
@@ -65,6 +72,8 @@ if ($result->num_rows === 0) {
 $sensor = $result->fetch_assoc();
 $stmt->close();
 
+error_log("RFID - Sensor encontrado. Estado: " . $sensor['estado']);
+
 // Verificar estado del sensor
 $acceso_permitido = false;
 $motivo = '';
@@ -74,7 +83,6 @@ $tipo_evento = 'ACCESO_RECHAZADO';
 $resultado = 'DENEGADO';
 
 if ($sensor['estado'] === 'ACTIVO') {
-    // Acceso permitido
     $acceso_permitido = true;
     $motivo = 'SENSOR_ACTIVO';
     $accion_led = 'VERDE';
@@ -83,31 +91,39 @@ if ($sensor['estado'] === 'ACTIVO') {
     $resultado = 'PERMITIDO';
     
     // Actualizar estado de barrera
-    $sql_barrera = "UPDATE estado_barrera SET 
+    $sql_barrera = "INSERT INTO estado_barrera (id, estado, tipo_accion, ultima_actualizacion)
+                    VALUES (1, 'ABIERTA', 'APERTURA_AUTO', NOW())
+                    ON DUPLICATE KEY UPDATE 
                     estado = 'ABIERTA',
                     tipo_accion = 'APERTURA_AUTO',
-                    ultima_actualizacion = NOW()
-                    WHERE id = 1";
+                    ultima_actualizacion = NOW()";
     $conn->query($sql_barrera);
+    
+    // Actualizar último uso del sensor
+    $sql_uso = "UPDATE sensores SET ultimo_uso = NOW() WHERE id_sensor = ?";
+    $stmt_uso = $conn->prepare($sql_uso);
+    $stmt_uso->bind_param("i", $sensor['id_sensor']);
+    $stmt_uso->execute();
+    $stmt_uso->close();
+    
+    error_log("RFID - Acceso PERMITIDO");
 } else {
-    // Acceso denegado según estado
     switch ($sensor['estado']) {
         case 'INACTIVO':
             $motivo = 'SENSOR_INACTIVO';
-            $tipo_evento = 'ACCESO_RECHAZADO';
             break;
         case 'PERDIDO':
             $motivo = 'SENSOR_PERDIDO';
-            $tipo_evento = 'ACCESO_RECHAZADO';
             break;
         case 'BLOQUEADO':
             $motivo = 'SENSOR_BLOQUEADO';
             $tipo_evento = 'SENSOR_BLOQUEADO';
             break;
     }
+    error_log("RFID - Acceso DENEGADO: " . $motivo);
 }
 
-// Registrar evento de acceso
+// Registrar evento
 registrarEvento(
     $conn, 
     $sensor['id_sensor'], 
@@ -120,16 +136,14 @@ registrarEvento(
 
 $conn->close();
 
-// Responder con instrucciones para el NodeMCU
 respuestaExito([
     'acceso_permitido' => $acceso_permitido,
     'motivo' => $motivo,
     'codigo_sensor' => $codigo_sensor,
     'tipo_sensor' => $sensor['tipo'],
     'estado_sensor' => $sensor['estado'],
-    'departamento' => $sensor['depto_numero'] . $sensor['torre'],
+    'departamento' => $sensor['depto_numero'] . ($sensor['torre'] ? ' - Torre ' . $sensor['torre'] : ''),
     'accion_led' => $accion_led,
     'accion_barrera' => $accion_barrera,
-    'tiempo_apertura' => 10 // segundos
+    'tiempo_apertura' => 10
 ], $acceso_permitido ? 'Acceso permitido' : 'Acceso denegado');
-?>

@@ -1,61 +1,44 @@
 <?php
-/**
- * API: Consultar estado actual de la barrera
- * Método: GET
- */
+header('Content-Type: application/json');
 
-require_once '../db_config.php';
+$servername = "localhost";
+$username   = "root";
+$password   = "";
+$dbname     = "smartaccess_db"; // Cambiar si tu BD tiene otro nombre
 
-// Validar método
-if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-    respuestaError('Método no permitido', 405);
+$conn = new mysqli($servername, $username, $password, $dbname);
+
+// Si hay error al conectar
+if ($conn->connect_error) {
+    die(json_encode([
+        "status" => "error",
+        "message" => "Error de conexión"
+    ]));
 }
 
-// Conectar a BD
-$conn = conectarDB();
-if (!$conn) {
-    respuestaError('Error de conexión a la base de datos', 500);
-}
-
-// Consultar estado de la barrera
-$sql = "SELECT 
-            eb.estado,
-            eb.ultima_actualizacion,
-            eb.tipo_accion,
-            u.nombre AS usuario_nombre,
-            u.apellido AS usuario_apellido
-        FROM estado_barrera eb
-        LEFT JOIN usuarios u ON eb.id_usuario_accion = u.id_usuario
-        WHERE eb.id = 1";
-
+// Consulta el último estado registrado
+$sql = "SELECT estado FROM acceso_barrera ORDER BY id DESC LIMIT 1";
 $result = $conn->query($sql);
 
-if ($result->num_rows === 0) {
-    // Si no hay registro, insertar uno por defecto
-    $sql_insert = "INSERT INTO estado_barrera (estado, tipo_accion) VALUES ('CERRADA', 'CIERRE_AUTO')";
-    $conn->query($sql_insert);
-    
-    $conn->close();
-    respuestaExito([
-        'estado' => 'CERRADA',
-        'ultima_actualizacion' => date('Y-m-d H:i:s'),
-        'tipo_accion' => 'CIERRE_AUTO',
-        'usuario' => null
-    ], 'Estado de barrera (recién inicializada)');
+if ($result && $result->num_rows > 0) {
+
+    $row = $result->fetch_assoc();
+    $estado = trim($row['estado']);
+
+    // Si hay registro pero viene vacío
+    if ($estado == "" || $estado == null) {
+        $estado = "CERRADO";
+    }
+
+} else {
+    // Si no existen registros
+    $estado = "CERRADO";
 }
 
-$barrera = $result->fetch_assoc();
+// Respuesta hacia la app
+echo json_encode([
+    "status" => "success",
+    "estado" => $estado
+]);
+
 $conn->close();
-
-$usuario_accion = null;
-if ($barrera['usuario_nombre']) {
-    $usuario_accion = $barrera['usuario_nombre'] . ' ' . $barrera['usuario_apellido'];
-}
-
-respuestaExito([
-    'estado' => $barrera['estado'],
-    'ultima_actualizacion' => $barrera['ultima_actualizacion'],
-    'tipo_accion' => $barrera['tipo_accion'],
-    'usuario' => $usuario_accion
-], 'Estado actual de la barrera');
-?>
